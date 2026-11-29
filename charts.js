@@ -163,7 +163,8 @@ class FibonacciBands {
 window.HongChart=class {
  constructor(element,controls){this.element=element;this.controls=controls;this.options={ma:new Set([20]),rsi:false,ichi:false,fib:'off',fibFrame:'AUTO',fibExtras:new Set(),channelWatch:true};this.interval='D';this.series=[];this.token=0;this.item=null;this.referenceCache=new Map();this.expandedTool=null;this.panelDraft=null;}
  destroy(){this.absorptionMarkers=null;this.channelWatcher?.reset();this.channelWatchMarkers=null;this.channelWatchHistory=[];this.srSeq=(this.srSeq||0)+1;this.srLines=[];this.stopLive();if(this.chart)this.chart.remove();this.chart=null;this.series=[];this.indicatorSeries=new Map();this.cloud=null;this.fibCloud=null;this.fibMarkers=null;this.fibCandidate=null;this.candles=null;this.volume=null;}
- async load(item){this.scenarioRoot?.remove();this.scenarioRoot=null;this.scenarioEpoch=(this.scenarioEpoch||0)+1;if(this.srTv!==item.tv){this.srTv=item.tv;this.srState=HongLevels.read(item.tv);this.srDraft=null;this.srAuto=null;this.srMessage=''}this.srPicker=false;this.srSeq=(this.srSeq||0)+1;this.item=item;this.lastLive=null;this.liveMode='연결 대기';this.data=null;this.historyState=null;const token=++this.token;this.destroy();this.element.innerHTML='<div class="chart-unavailable">실제 가격 데이터를 불러오는 중…</div>';this.renderControls();try{
+ async load(item){this.scenarioRoot?.remove();this.scenarioRoot=null;this.scenarioEpoch=(this.scenarioEpoch||0)+1;if(this.srTv!==item.tv){this.srTv=item.tv;this.srState=HongLevels.read(item.tv);this.srDraft=null;this.srAuto=null;this.srMessage=''}this.srPicker=false;this.srSeq=(this.srSeq||0)+1;this.item=item;this.lastLive=null;this.liveMode='연결 대기';this.data=null;this.historyState=null;const token=++this.token;this.destroy();this.element.innerHTML='<div class="chart-unavailable">실제 가격 데이터를 불러오는 중…</div>';let painted=false;try{
+ this.renderControls();
  const wantsFib=this.options.fib!=='off',interval=this.interval;
  const supportsFull=['D','W','M'].includes(interval)&&!/^(BINANCE|CRYPTO):/.test(item.tv)&&typeof HongData!=='undefined'&&typeof HongData.longHistory==='function';
  this.historyState=supportsFull?'loading':null;
@@ -171,9 +172,10 @@ window.HongChart=class {
  const loadFull=()=>full??=HongData.longHistory(item.tv,interval).catch(()=>null);
  const getReference=async frame=>{const key=item.tv+':'+frame;if(!['5m','15m','1h','4h'].includes(frame)&&this.referenceCache.has(key))return this.referenceCache.get(key);const d=completedReference((frame==='D'||['5m','15m','1h','4h'].includes(frame))&&viewing.interval===frame?viewing:await api((frame==='W'?'/api/fib-history?symbol=':'/api/history?symbol=')+encodeURIComponent(item.tv)+(frame==='W'?'':'&interval='+frame)),frame);if(!['5m','15m','1h','4h'].includes(frame))this.referenceCache.set(key,d);return d};
  const viewing=await api('/api/history?symbol='+encodeURIComponent(item.tv)+'&interval='+interval).catch(async error=>{const alternate=supportsFull?await loadFull():null;if(!alternate)throw error;return alternate});if(token!==this.token)return;
- if(supportsFull){
+ {
   this.data=viewing;this.referenceData=null;this.fibBasis=null;this.selectedCandidate=null;this.fibReason='';
-  this.draw();
+  this.draw();painted=true;this.startLive();
+  if(!supportsFull&&!wantsFib)return;
   // Let the recent chart paint before starting large downloads and extra indicators.
   await new Promise(resolve=>{
    let settled=false,timer;
@@ -182,7 +184,7 @@ window.HongChart=class {
    if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>requestAnimationFrame(done));
   });
   if(token!==this.token)return;
-  loadFull();
+  if(supportsFull)void this.extendFullHistory(loadFull(),token,interval);
  }
  let selected=null,selectedFrame=null,candidate=null,reason='';
  const scalp=['5m','15m','1h','4h'].includes(this.options.fibFrame),selectionKey=item.tv+':'+this.options.fib+':'+this.options.fibFrame;
@@ -194,10 +196,9 @@ window.HongChart=class {
    selected=reference;selectedFrame=frame;candidate=found;break;
   }catch(error){reason=basisLabel(frame)+' 데이터 없음';if(this.options.fibFrame!=='AUTO')break}}
  }
- if(token!==this.token)return;if(wantsFib&&!scalp)this.channelSelection={key:selectionKey,reference:selected,frame:selectedFrame,candidate,reason};this.data=viewing;this.referenceData=selected;this.fibBasis=selectedFrame;this.selectedCandidate=candidate;this.fibReason=reason;if(supportsFull&&this.chart){if(wantsFib)this.preserveViewport(()=>this.applyIndicators(),true)}else this.draw();this.startLive();
- if(full)void this.extendFullHistory(full,token,interval);
+ if(token!==this.token)return;if(wantsFib&&!scalp)this.channelSelection={key:selectionKey,reference:selected,frame:selectedFrame,candidate,reason};this.referenceData=selected;this.fibBasis=selectedFrame;this.selectedCandidate=candidate;this.fibReason=reason;if(wantsFib&&this.chart)this.preserveViewport(()=>this.applyIndicators(),true);
 
- }catch(e){if(token!==this.token)return;this.element.innerHTML='<div class="chart-unavailable"><b>차트 데이터 없음</b><p>'+escapeHtml(e.message)+'</p></div>';this.renderControls()}}
+ }catch(e){if(token!==this.token||painted)return;this.destroy();this.historyState=null;this.element.innerHTML='<div class="chart-unavailable"><b>차트 데이터 없음</b><p>'+escapeHtml(e.message)+'</p></div>';this.renderControls()}}
 
  async extendFullHistory(pending,token,interval){
   const full=await pending;

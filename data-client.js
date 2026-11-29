@@ -1,23 +1,24 @@
 /* Shared transport: static snapshots first, single-flight requests, daily bars reused. */
 window.HongData=(()=>{
  const base=new URL('./',location.href),staticMode=location.hostname.endsWith('github.io')||new URLSearchParams(location.search).get('mode')==='static';
+ const snapshotBase=staticMode?base:new URL('https://jho971031-cloud.github.io/Hongpick/');
  const apiBase=staticMode?'https://hongpick.onrender.com':location.origin;
  const entries=new Map(),pending=new Map();let revision=null;
  let fallback=true;try{fallback=localStorage.getItem('hongpick.apiFallback')!=='off'}catch{}
  const normalize=q=>String(q||'').toLowerCase().replace(/[\s.,&\-]/g,'');
  function setFallback(value){fallback=!!value;try{localStorage.setItem('hongpick.apiFallback',fallback?'on':'off')}catch{}clear()}
  function clear(){entries.clear();revision=null}
- async function json(url,ttl=300000){
+ async function json(url,ttl=300000,timeout=90000){
   const key=String(url),old=entries.get(key);if(old&&old.expires>Date.now())return old.data;
   if(pending.has(key))return pending.get(key);
-  const job=(async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),staticMode&&!key.startsWith(apiBase)?20000:90000);
+  const job=(async()=>{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
    try{const response=await fetch(url,{signal:controller.signal,cache:'no-cache'});if(!response.headers.get('content-type')?.includes('application/json'))throw Error('데이터 파일을 불러오지 못했습니다.');const data=await response.json();if(!response.ok||data.error&&!data.results)throw Error(data.error||'데이터 없음');entries.set(key,{expires:Date.now()+ttl,data});return data}
    catch(error){if(error.name==='AbortError')throw Error('제공원 응답이 늦어지고 있습니다. 잠시 후 새로고침해 주세요.');throw error}
    finally{clearTimeout(timer)}
   })();pending.set(key,job);try{return await job}finally{pending.delete(key)}
  }
- async function manifest(){const d=await json(new URL('data-manifest.json',base));revision=d.generatedAt;return d}
- async function file(name){const url=new URL(name,base);if(revision)url.searchParams.set('v',revision);return json(url)}
+ async function manifest(){const d=await json(new URL('data-manifest.json',snapshotBase),300000,6000);revision=d.generatedAt;return d}
+ async function file(name){const url=new URL(name,snapshotBase);if(revision)url.searchParams.set('v',revision);return json(url,300000,8000)}
  async function resource(key){const m=await manifest();if(!m.resources[key])throw Error('데이터 없음');return file(m.resources[key])}
  async function search(q){
   q=q.trim();if(!q)return {results:[]};
@@ -52,25 +53,39 @@ window.HongData=(()=>{
  // Store at most 20 recent real histories. Dates/source remain unchanged when reused.
  function db(){return new Promise(resolve=>{if(!window.indexedDB){resolve(null);return}const request=indexedDB.open('hongpick.history.v1',1);request.onupgradeneeded=()=>request.result.createObjectStore('histories',{keyPath:'tv'});request.onsuccess=()=>resolve(request.result);request.onerror=()=>resolve(null)})}
  async function saved(tv,data){try{const database=await db();if(!database)return null;return await new Promise(resolve=>{const tx=database.transaction('histories',data?'readwrite':'readonly'),store=tx.objectStore('histories');if(data){store.put({tv,data,used:Date.now()});const all=store.getAll();all.onsuccess=()=>all.result.sort((a,b)=>b.used-a.used).slice(20).forEach(x=>store.delete(x.tv));tx.oncomplete=()=>{database.close();resolve(data)}}else{const get=store.get(tv);get.onsuccess=()=>resolve(get.result?.data||null);tx.oncomplete=()=>database.close()}tx.onerror=()=>{database.close();resolve(null)}})}catch{return null}}
+ const dailyLast=d=>d?.interval==='D'&&d.candles?.length>=2?d.candles.at(-1).time:'';
+ function dailyApi(tv){return json(new URL('/api/history?symbol='+encodeURIComponent(tv)+'&interval=D',apiBase),900000,18000).then(d=>{if(!dailyLast(d))throw Error('일봉 데이터 없음');return d})}
  async function daily(tv){
-  let staticError,priorSnapshot;
-  const last=d=>d?.candles?.at(-1)?.time||'';
-  const current=d=>!d.stale&&Date.now()-Date.parse(last(d)+'T00:00:00Z')<=4*86400000;
-  try{const m=await manifest(),record=m.histories[tv];if(record){const d=await file(record.file);if(current(d))return d;if(last(d))priorSnapshot=d}}catch(error){staticError=error}
-  if(fallback){try{const d=tv.startsWith('BINANCE:')?await binanceBars(tv):await json(new URL('/api/history?symbol='+encodeURIComponent(tv)+'&interval=D',apiBase));if(priorSnapshot&&last(priorSnapshot)>last(d))return {...priorSnapshot,stale:true};await saved(tv,d);return d}catch(error){staticError=error}}
-  const prior=await saved(tv),best=last(prior)>last(priorSnapshot)?prior:priorSnapshot;if(best)return {...best,stale:true,notice:'마지막 수집 실제 일봉 · 최신 봉 확인 불가'};
-  throw staticError||Error('아직 수집하지 않은 종목입니다. 미수집 종목 API 보완을 켜거나 다음 수집을 기다려 주세요.');
+  if(tv?.startsWith('BINANCE:')){try{return await binanceBars(tv)}catch(error){if(staticMode&&!fallback)throw error;return dailyApi(tv)}}
+  let snapshot=null,error;
+  try{
+   const m=await manifest(),record=m.histories?.[tv];
+   if(record){
+    snapshot=await file(record.file);
+    const age=Date.now()-Date.parse(dailyLast(snapshot)+'T00:00:00Z');
+    if(!snapshot.stale&&age>=0&&age<=4*86400000)return snapshot;
+   }
+  }catch(e){error=e}
+  if(!staticMode||fallback){
+   try{
+    const d=await dailyApi(tv);
+    if(dailyLast(d)>=dailyLast(snapshot)){void saved(tv,d);return d}
+   }catch(e){error=e}
+  }
+  const prior=await saved(tv),best=dailyLast(prior)>dailyLast(snapshot)?prior:snapshot;
+  if(dailyLast(best))return {...best,stale:true,notice:'마지막 수집 일봉 · 최신 봉 확인 불가'};
+  throw error||Error('수집된 일봉이 없습니다. 잠시 후 다시 시도해 주세요.');
  }
  async function longHistory(tv,interval){
   const path='/api/history?symbol='+encodeURIComponent(tv)+'&interval=D&range=max';
   const valid=d=>d?.fullHistory===true&&d.interval==='D'&&d.candles?.length>=2;
   const calls=[];
   if(!staticMode||fallback)calls.push(json(new URL(path,apiBase),1800000).then(d=>{if(!valid(d))throw Error('전체 일봉 없음');return d}));
-  if(staticMode)calls.push(manifest().then(m=>{
+  calls.push(manifest().then(m=>{
    const r=m.fullHistories?.[tv];if(!r)throw Error('수집된 전체 일봉 없음');
    return file(r.file);
   }).then(d=>{if(!valid(d))throw Error('전체 일봉 없음');return d}));
-  const full=await Promise.any(calls),recent=await dailyForLong(tv).catch(()=>null);
+  const full=await Promise.any(calls),recent=await daily(tv).catch(()=>null);
   const rows=full.candles,end=rows.at(-1),last=recent?.candles?.at(-1);
   if(last&&last.time>end.time){
    const same=recent.candles.find(x=>x.time===end.time);
@@ -78,9 +93,6 @@ window.HongData=(()=>{
    return aggregate({...full,candles:[...rows,...recent.candles.filter(x=>x.time>end.time)],lastBar:last.time,updated:recent.updated,stale:!!recent.stale},interval);
   }
   return aggregate(full,interval);
- }
- function dailyForLong(tv){
-  return staticMode?daily(tv):json(new URL('/api/history?symbol='+encodeURIComponent(tv)+'&interval=D',apiBase),900000);
  }
  async function api(path){
   const url=new URL(path,location.origin),route=url.pathname.slice(5),q=url.searchParams;
@@ -91,11 +103,21 @@ window.HongData=(()=>{
    if(staticMode&&!fallback)throw Error('이 시간봉은 API 보완을 켜야 볼 수 있습니다.');
    return json(new URL('/api/intraday?symbol='+encodeURIComponent(symbol)+'&interval='+interval,apiBase),10000);
   }
-  if(!staticMode){if(route==='history'){const dailyPath='/api/history?symbol='+encodeURIComponent(q.get('symbol'))+'&interval=D';return aggregate(await json(new URL(dailyPath,apiBase),900000),q.get('interval')||'D')}return json(new URL(path,apiBase),route==='gurus'?300000:route==='trump'?3600000:90000)}
+  if(route==='history'){
+   const symbol=q.get('symbol'),frame=q.get('interval')||'D';
+   if(symbol?.startsWith('BINANCE:')&&['W','M'].includes(frame)){
+    try{return await binanceBars(symbol,frame)}catch(error){if(staticMode&&!fallback)throw error;return json(new URL(path,apiBase),90000,18000)}
+   }
+   return aggregate(await daily(symbol),frame);
+  }
+  if(route==='stock'){
+   try{const d=await resource('quotes'),quote=d.quotes?.[q.get('symbol')];if(quote?.price>0)return quote}catch(error){if(staticMode&&!fallback)throw error}
+   if(!staticMode||fallback)return json(new URL(path,apiBase),90000,12000);
+   throw Error('해당 종목의 수집 시세가 없습니다.');
+  }
+  if(!staticMode)return json(new URL(path,apiBase),route==='gurus'?300000:route==='trump'?3600000:90000);
   if(route==='search')return search(q.get('q')||'');
   if(route==='coins'){const key=q.get('kind')==='directory'?'binance-directory':'binance-turnover';try{return await resource(key)}catch(e){if(fallback)return json(new URL(path,apiBase),120000);throw e}}
-  if(route==='history')return aggregate(await daily(q.get('symbol')),q.get('interval')||'D');
-  if(route==='stock'){const d=await resource('quotes'),quote=d.quotes[q.get('symbol')];if(quote)return quote;if(fallback)return json(new URL(path,apiBase),90000);throw Error('해당 종목 시세 데이터 없음 · 미수집 종목 API 보완이 꺼져 있습니다.')}
   if(route==='disclosure-performance'){const d=await daily(q.get('symbol')),rows=d.candles.filter(x=>x.time>=q.get('date'));if(rows.length<2)throw Error('공개 이후 가격 데이터 없음');return {change:(rows.at(-1).close/rows[0].close-1)*100,baselineDate:rows[0].time,baseline:rows[0].close,latestDate:rows.at(-1).time,latest:rows.at(-1).close,source:d.source}}
   const key=route==='turnover'?'turnover-'+q.get('market'):route==='fng'?'fng-'+(q.get('kind')||'stock'):route;
   return resource(key);
