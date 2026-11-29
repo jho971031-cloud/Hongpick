@@ -74,7 +74,7 @@ window.HongData=(()=>{
   }
   const prior=await saved(tv),best=dailyLast(prior)>dailyLast(snapshot)?prior:snapshot;
   if(dailyLast(best))return {...best,stale:true,notice:'마지막 수집 일봉 · 최신 봉 확인 불가'};
-  throw error||Error('수집된 일봉이 없습니다. 잠시 후 다시 시도해 주세요.');
+  throw error||Error('아직 수집하지 않은 종목입니다. 미수집 종목 API 보완을 켜거나 다음 수집을 기다려 주세요.');
  }
  async function longHistory(tv,interval){
   const path='/api/history?symbol='+encodeURIComponent(tv)+'&interval=D&range=max';
