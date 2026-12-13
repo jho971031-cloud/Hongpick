@@ -40,33 +40,68 @@
    const last=rows.at(-1).close;
    if(inside<22||na<2||nb<2||last<Math.min(h,values.at(-1))||last>Math.max(h,values.at(-1)))continue;
    const score=Math.min(na,nb)+shrink;
-   if(!best||score>best.score)best={score,up,ratio,level,shrink,time:rows.at(-1).time};
+   if(!best||score>best.score)best={score,up,ratio,level,values,shrink,time:rows.at(-1).time};
   }
   return best;
  }
+ function scanTriangle(data,frame,tv){
+  const d={...data,candles:data.candles.slice(-500)};
+  const rows=/^\d+[hm]$/.test(frame)?d.candles.filter(x=>x.time!==d.formingTime&&x.time*1000+parseInt(frame)*(frame.endsWith('h')?3600000:60000)<=Math.min(Date.now(),Date.parse(d.updated)||Date.now())):HongScenario.completed(d,frame,tv);
+  if(rows.length<30)return null;
+  const last=rows.at(-1),bars=rows.slice(-24),levels=detect(rows,last.close),lines=[];
+  if(!levels.length)return null;
+  for(const mode of ['high','low']){
+   const candidate=HongIndicators.fibonacci(rows,mode,{interval:frame,currentPrice:last.close,...(frame==='W'?{scale:'major'}:{})});
+   if(candidate){
+    const at=channelProjection(candidate,rows);
+    for(const ratio of [0,.5,1,1.5,2])lines.push({ratio,values:bars.map((_,i)=>at(rows.length-24+i,ratio))});
+   }
+  }
+  let hit=triangle(bars,lines,levels);
+  // If the long channel misses a shorter pattern, use confirmed local swing points.
+  if(!hit){
+   const local=[];
+   for(const key of ['low','high']){
+    const pts=[];
+    for(let i=2;i<22;i++){
+     const v=bars[i][key],near=bars.slice(i-2,i+3).map(x=>x[key]);
+     if(v!==(key==='low'?Math.min(...near):Math.max(...near)))continue;
+     for(const j of pts){
+      const slope=Math.log(v/bars[j][key])/(i-j);
+      if(i-j<6||(key==='low'?slope<=0:slope>=0))continue;
+      local.push({ratio:'단기',values:bars.map((_,k)=>v*Math.exp(slope*(k-i)))});
+     }
+     pts.push(i);
+    }
+   }
+   hit=triangle(bars,local,levels);
+  }
+  return hit&&{...hit,bars,last};
+ }
  function updateTriangle(c){
   const note=c.controls?.querySelector('[data-triangle-result]');if(!note)return;
-  const clear=()=>{if(c.triMarker){c.triMarker.setMarkers([])}};
-  const show=msg=>{note.textContent=msg;clear()};
-  if(!c.options.triangle)return show('');
-  if(!c.data||!c.candles)return show('캔들 로딩 중');
-  if(c.options.fib==='off')return show('자동 빗각을 켜 주세요.');
-  const cloud=c.fibCloud;
-  if(!cloud||!c.fibCandidate)return show('표시할 자동 빗각을 기다리는 중');
-  const s=c.srState,levels=s?.show?[...s.manual,...(s.auto?c.srAuto?.rows||[]:[])]:[];
-  if(!levels.length)return show('지지·저항선에서 수평선을 추가하거나 자동 후보선을 켜 주세요.');
-  const d=c.data,frame=c.interval,tv=c.item.tv,tail=d.candles.slice(-26);
-  const rows=/^\d+[hm]$/.test(frame)?tail.filter(x=>x.time!==d.formingTime&&x.time*1000+parseInt(frame)*(frame.endsWith('h')?3600000:60000)<=Math.min(Date.now(),Date.parse(d.updated)||Date.now())).slice(-24):HongScenario.completed({...d,candles:tail},frame,tv).slice(-24);
-  if(rows.length<24)return show('완료된 봉이 24개 이상 필요합니다.');
-  const ix=rows.map(c=>{let l=0,r=cloud.candles.length;while(l<r){const m=(l+r)>>>1;if(cloud.candles[m].time<c.time)l=m+1;else r=m}return cloud.candles[l]?.time===c.time?l:-1});
-  if(ix.includes(-1))return show('봉과 빗각의 시간축을 맞추는 중');
-  const hit=triangle(rows,cloud.ratios.map(r=>({ratio:r,values:ix.map(i=>cloud.priceAt(i,r))})),levels);
-  if(!hit)return show('최근 완료 24봉 · 삼각수렴 없음');
+  if(!c.options.triangle||!c.data||!c.candles){
+   note.textContent=c.options.triangle?'캔들 로딩 중':'';
+   c.triMarker?.setMarkers([]);
+   for(const line of c.triLines||[])c.chart?.removeSeries(line);
+   c.triLines=null;c.triCache=null;return;
+  }
+  const d=c.data,key=[c.item.tv,c.interval,d.candles.length,d.candles.at(-1)?.time,d.formingTime,d.candles.at(-1)?.close].join('/');
+  if(c.triCache?.key===key){note.textContent=c.triCache.text;return}
+  const hit=scanTriangle(d,c.interval,c.item.tv);
+  if(!hit){
+   note.textContent='최근 완료 24봉 · 삼각수렴 없음';
+   c.triMarker?.setMarkers([]);for(const line of c.triLines||[])line.setData([]);
+   c.triCache={key,text:note.textContent};return;
+  }
+  if(!c.triLines)c.triLines=['#ffcf64','#54d8ff'].map(color=>c.chart.addSeries(LightweightCharts.LineSeries,{color,lineWidth:2,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null}));
+  c.triLines.forEach((line,k)=>line.setData(hit.bars.map((x,i)=>({time:x.time,value:k?hit.level.price:hit.values[i]}))));
   const title=hit.up?'상승형 삼각수렴':'하락형 삼각수렴';
   note.textContent=title+' 후보 · 빗각 '+hit.ratio+' / '+(hit.level.label|| (hit.up?'수평 저항':'수평 지지'))+' '+Number(hit.level.price.toPrecision(7))+' · 폭 '+Math.round(hit.shrink*100)+'% 축소 · 완료 24봉';
-  const marks=[{time:hit.time,position:hit.up?'belowBar':'aboveBar',shape:'circle',color:'#ffcf64',text:title+' 후보'}];
+  c.triCache={key,text:note.textContent};const marks=[{time:hit.time,position:hit.up?'belowBar':'aboveBar',shape:'circle',color:'#ffcf64',text:title+' 후보'}];
   if(c.triMarker)c.triMarker.setMarkers(marks);else c.triMarker=LightweightCharts.createSeriesMarkers(c.candles,marks);
  }
+ function safeTriangle(c){try{updateTriangle(c)}catch(e){const note=c.controls?.querySelector('[data-triangle-result]');if(note)note.textContent='삼각수렴 계산 불가';console.warn(e)}}
  function install(Chart){
   if(!Chart)return;
   Object.assign(Chart.prototype,{
@@ -119,12 +154,12 @@
    const result=render.apply(this,args),group=this.controls.querySelector('.indicator-buttons');if(!group)return result;
    const btn=document.createElement('button');btn.type='button';btn.textContent='삼각수렴 '+(this.options.triangle?'ON':'OFF');btn.classList.toggle('on',!!this.options.triangle);btn.setAttribute('aria-pressed',String(!!this.options.triangle));
    btn.onclick=()=>{this.options.triangle=!this.options.triangle;this.renderControls()};group.append(btn);
-   const note=document.createElement('small');note.className='data-source';note.dataset.triangleResult='';this.controls.append(note);updateTriangle(this);return result;
+   const note=document.createElement('small');note.className='data-source';note.dataset.triangleResult='';this.controls.append(note);safeTriangle(this);return result;
   };
-  p.paintLevels=function(...args){const r=paint.apply(this,args);updateTriangle(this);return r};
-  p.applyIndicators=function(...args){const r=apply.apply(this,args);if(args[0])updateTriangle(this);return r};
-  p.destroy=function(...args){this.triMarker?.detach();this.triMarker=null;return destroy.apply(this,args)};
+  p.paintLevels=function(...args){const r=paint.apply(this,args);safeTriangle(this);return r};
+  p.applyIndicators=function(...args){const r=apply.apply(this,args);if(args[0])safeTriangle(this);return r};
+  p.destroy=function(...args){this.triLines=null;this.triCache=null;this.triMarker?.detach();this.triMarker=null;return destroy.apply(this,args)};
  }
- return {normalize,read,save,detect,triangle,install};
+ return {normalize,read,save,detect,triangle,scanTriangle,install};
 });
 

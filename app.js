@@ -18,11 +18,11 @@ let chartPicksKind='hong';
 async function api(path){
  return HongData.api(path);
 }
-let chartScripts;
-function ensureCharts(){if(!chartScripts)chartScripts=(async()=>{for(const name of ['fib-client.js?v=6.4.2','lightweight-charts.js','scenario.js?v=6.9.0','channel-watch.js?v=1','charts.js?v=chart-recovery-1','levels.js?v=6.9.0'])await new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=HongData.asset(name);script.onload=resolve;script.onerror=()=>{script.remove();reject(Error('차트 모듈을 불러오지 못했습니다.'))};document.head.append(script)})})().catch(error=>{chartScripts=null;throw error});return chartScripts}
+let chartScripts,triangleEpoch=0;
+function ensureCharts(){if(!chartScripts)chartScripts=(async()=>{for(const name of ['fib-client.js?v=6.4.2','lightweight-charts.js','scenario.js?v=6.9.0','channel-watch.js?v=1','charts.js?v=chart-recovery-1','levels.js?v=tri-auto-2'])await new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=HongData.asset(name);script.onload=resolve;script.onerror=()=>{script.remove();reject(Error('차트 모듈을 불러오지 못했습니다.'))};document.head.append(script)})})().catch(error=>{chartScripts=null;throw error});return chartScripts}
 function notice(root,text){root.innerHTML='<div class="empty">'+escapeHtml(text)+'</div>'}
 function source(d){return `${d.source||''}${d.kind||/13F|OGE|CNN|Fear|Alternative/.test(d.source||'')?'':' · 지연·주기 수집'} · 기준시각 ${formatDate(d.updated)}${d.stale?' · 이전 데이터':''}`}
-const pages=['menu','hongpicks','codexpicks','home','search','coins','gurus','turnover','fng','trump','watchlist'];
+const pages=['triangles','menu','hongpicks','codexpicks','home','search','coins','gurus','turnover','fng','trump','watchlist'];
 const pageScrolls=new Map();let scrollSaveFrame=null,scrollRestore=null,navigationSerial=0;
 history.scrollRestoration='manual';
 function rememberPageScroll(){
@@ -56,6 +56,7 @@ function show(id,updateHash=true,restore=false){
  if(updateHash&&location.hash!=='#'+id)history.pushState({hongNavigation:{page:id,y:0,key:Date.now()+':'+(++navigationSerial)}},'','#'+id);
  else if(history.state?.hongNavigation?.page!==id)history.replaceState({...history.state,hongNavigation:{page:id,y:restoreY,key:Date.now()+':'+(++navigationSerial)}},'');
  if(!restore)window.scrollTo({top:0,left:0,behavior:'instant'});
+ if(id==='triangles')tasks.push(scanTriangles());else triangleEpoch++;
  if(id==='watchlist')tasks.push(renderWatch());if(id==='turnover')tasks.push(loadTurnover());if(id==='gurus')tasks.push(loadGurus());if(id==='trump'&&!state.trump)tasks.push(loadTrump());if(id==='fng')tasks.push(loadFng());
  if(id==='coins'){if(coinView==='rank')tasks.push(loadCoins());else if(!charts.coins)tasks.push(openCoin(coinSelected||defaultCoin))}
  if(id==='home')tasks.push(loadOverview(),loadFng(),loadGurus(),loadPicks(),loadCodexPicks());if(id==='hongpicks')tasks.push(loadPicks());if(id==='codexpicks')tasks.push(loadCodexPicks());
@@ -170,7 +171,7 @@ async function renderWatch(){
 document.addEventListener('click',e=>{const wm=e.target.closest('[data-watch-market]');if(wm){watchMarket=wm.dataset.watchMarket;syncLiveQuotes();document.querySelectorAll('[data-watch-market]').forEach(b=>b.classList.toggle('sel',b===wm));renderWatch()}const go=e.target.closest('[data-go]');if(go)show(go.dataset.go);const market=e.target.closest('[data-market]');if(market){state.market=market.dataset.market;document.querySelectorAll('[data-market]').forEach(b=>b.classList.toggle('sel',b===market));loadTurnover()}const filter=e.target.closest('[data-filter]');if(filter){const f=filter.dataset.filter;if(f==='all')state.filters.clear();else{if(f.startsWith('rsi'))for(const v of [...state.filters])if(v.startsWith('rsi'))state.filters.delete(v);if(f.startsWith('dd'))for(const v of [...state.filters])if(v.startsWith('dd'))state.filters.delete(v);filter.classList.contains('sel')?state.filters.delete(f):state.filters.add(f)}document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('sel',b.dataset.filter==='all'?state.filters.size===0:state.filters.has(b.dataset.filter)));renderRows()}const rank=e.target.closest('[data-rank]');if(rank){state.rank=+rank.dataset.rank;document.querySelectorAll('[data-rank]').forEach(b=>b.classList.toggle('sel',b===rank));renderRows()}for(const [attr,id,key]of[['data-search-size','searchChart','search'],['data-size','chart','turn'],['data-coin-size','coinChart','coins']]){const size=e.target.closest('['+attr+']');if(size){size.parentElement.querySelectorAll('button').forEach(b=>b.classList.toggle('sel',b===size));$(id).className='chart '+size.getAttribute(attr);charts[key]?.resize()}}const hint=e.target.closest('[data-symbol]');if(hint){$('searchInput').value=hint.dataset.name||hint.dataset.symbol;show('search');search()}const add=e.target.closest('[data-watch]');if(add){const item=[state.search,state.current,coinSelected].find(x=>x?.tv===add.dataset.watch);if(item){state.watch=state.watch.some(x=>x.tv===item.tv)?state.watch.filter(x=>x.tv!==item.tv):[...state.watch,item];saveWatch()}}const remove=e.target.closest('[data-remove]');if(remove){state.watch=state.watch.filter(x=>x.tv!==remove.dataset.remove);saveWatch()}const guru=e.target.closest('[data-guru]');if(guru){state.guruIndex=+guru.dataset.guru;document.querySelectorAll('[data-guru]').forEach(b=>b.classList.toggle('sel',b===guru));renderGuru()}const gf=e.target.closest('[data-guru-filter]');if(gf){state.guruFilter=gf.dataset.guruFilter;document.querySelectorAll('[data-guru-filter]').forEach(b=>b.classList.toggle('sel',b===gf));renderGuru()}const tf=e.target.closest('[data-trump-filter]');if(tf){state.trumpFilter=tf.dataset.trumpFilter;document.querySelectorAll('[data-trump-filter]').forEach(b=>b.classList.toggle('sel',b===tf));if(state.trump)renderTrump()}const kind=e.target.closest('[data-fng-kind]');if(kind){state.fngKind=kind.dataset.fngKind;try{localStorage.setItem('hongpick.fng.kind',state.fngKind)}catch{}loadFng()}});
 $('trumpSearch').oninput=e=>{state.trumpQuery=e.target.value.trim().toLowerCase();if(state.trump)renderTrump()};
 $('coinSearchBtn').onclick=searchCoins;$('coinSearchInput').onkeydown=e=>{if(e.key==='Enter')searchCoins()};$('coinLimit').onchange=renderCoins;
-$('searchBtn').onclick=search;$('searchInput').onkeydown=e=>{if(e.key==='Enter')search()};$('refresh').onclick=()=>{HongData.clear();if(state.page==='coins'){if(coinView==='rank')loadCoins();else openCoin(coinSelected||defaultCoin)}else if(state.page==='hongpicks')loadPicks();else if(state.page==='codexpicks')loadCodexPicks();else if(state.page==='turnover')loadTurnover();else if(state.page==='gurus')loadGurus();else if(state.page==='trump')loadTrump();else if(state.page==='search'&&state.search)renderChart(state.search,'search');else if(state.page==='watchlist')renderWatch();else{loadOverview();loadFng();if(state.page==='home'){loadGurus();loadPicks();loadCodexPicks()}}};
+$('searchBtn').onclick=search;$('searchInput').onkeydown=e=>{if(e.key==='Enter')search()};$('refresh').onclick=()=>{HongData.clear();if(state.page==='triangles')scanTriangles();else if(state.page==='coins'){if(coinView==='rank')loadCoins();else openCoin(coinSelected||defaultCoin)}else if(state.page==='hongpicks')loadPicks();else if(state.page==='codexpicks')loadCodexPicks();else if(state.page==='turnover')loadTurnover();else if(state.page==='gurus')loadGurus();else if(state.page==='trump')loadTrump();else if(state.page==='search'&&state.search)renderChart(state.search,'search');else if(state.page==='watchlist')renderWatch();else{loadOverview();loadFng();if(state.page==='home'){loadGurus();loadPicks();loadCodexPicks()}}};
 $('status').textContent=HongData.staticMode?'● 주기 수집 · 실제 데이터':'● 공개 제공원 · 지연 시세';if(HongData.staticMode){$('dataMode').hidden=false;$('apiFallback').checked=HongData.fallback;$('apiFallback').onchange=e=>{HongData.setFallback(e.target.checked);$('dataModeStatus').textContent=HongData.fallback?'· API 보완 켜짐':'· Render 요청 없음'};$('dataModeStatus').textContent=HongData.fallback?'· API 보완 켜짐':'· Render 요청 없음'}const initial=location.hash.slice(1);show(pages.includes(initial)?initial:'home',false,true);setInterval(()=>{if(document.hidden)return;if(state.page==='coins'&&coinView==='rank')loadCoins();if(state.page==='turnover')loadTurnover();if(state.page==='watchlist')renderWatch();if(state.page==='home'){loadOverview();loadPicks();loadCodexPicks()}if(state.page==='hongpicks')loadPicks();if(state.page==='codexpicks')loadCodexPicks();if(state.page==='search'&&state.search)loadDetails(state.search)},HongData.staticMode?300000:90000);setInterval(()=>{if(!document.hidden&&['home','fng'].includes(state.page))loadFng()},1800000);setInterval(()=>{if(!document.hidden&&state.page==='gurus')loadGurus()},300000);setInterval(()=>{if(!document.hidden&&state.page==='trump')loadTrump()},60000);
 
 
@@ -295,3 +296,56 @@ function syncLiveQuotes(){
 }
 
 
+
+async function scanTriangles(){
+ const token=++triangleEpoch,root=$('triList'),status=$('triStatus'),market=$('triMarket').value,frame=$('triFrame').value;
+ root.replaceChildren();status.textContent='삼각수렴 검색 준비 중…';
+ try{
+  await ensureCharts();
+  let items=[];
+  if(market==='coin'){
+   const d=await api('/api/coins?kind=turnover');
+   items=d.rows.filter(x=>x.tv?.startsWith('BINANCE:')).sort((a,b)=>b.turnover-a.turnover).slice(0,30);
+  }else{
+   const m=await HongData.manifest();
+   items=Object.keys(m.histories).filter(tv=>/^(NASDAQ|NYSE|AMEX|KRX):/.test(tv)&&(market==='all'||(market==='kr')===tv.startsWith('KRX:'))).map(tv=>({tv,ticker:tv.split(':')[1],name:tv.split(':')[1]}));
+  }
+  if(token!==triangleEpoch)return;
+  let cursor=0,done=0,failed=0,count=0;
+  const paint=()=>{status.textContent='검사 '+done+' / '+items.length+' · 삼각수렴 '+count+'개'+(failed?' · 제외 '+failed+'개':'')};
+  paint();
+  await Promise.all(Array.from({length:6},async()=>{
+   while(cursor<items.length&&token===triangleEpoch){
+    const item=items[cursor++];
+    try{
+     const d=await api('/api/history?symbol='+encodeURIComponent(item.tv)+'&interval='+frame);
+     if(token!==triangleEpoch)return;
+     if(d.stale||!d.candles||d.candles.length<30)throw Error('insufficient');
+     const hit=HongLevels.scanTriangle(d,frame,item.tv);
+     if(hit){
+      const b=document.createElement('button');b.className='stock';b.style.cssText='width:100%;text-align:left;padding:16px;margin:4px 0;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px';
+      b.innerHTML='<span><b>'+escapeHtml(item.tv)+'</b><br><small>'+(hit.up?'상승형 · 수평 저항':'하락형 · 수평 지지')+' '+number(hit.level.price,8)+'</small></span><span>폭 '+Math.round(hit.shrink*100)+'% 축소 ↗<br><small>'+escapeHtml(typeof hit.time==='number'?formatDate(hit.time*1000):hit.time)+'</small></span>';
+      b.onclick=async()=>{
+       if(market==='coin'){
+        coinDeskFrame=frame;coinSelected=item;const c=charts.coins??=new HongChart($('coinChart'),$('coinIndicators'));c.interval=frame;c.options.triangle=true;c.options.fib='off';paintCoinView('desk');show('coins');void openCoin(item);
+       }else{
+        const c=charts.search??=new HongChart($('searchChart'),$('searchIndicators'));
+        c.options.triangle=true;c.options.fib='off';c.interval=frame;openStock(item);
+       }
+      };
+      root.append(b);count++;
+     }
+    }catch{failed++}
+    if(token===triangleEpoch){done++;paint()}
+   }
+  }));
+  if(token===triangleEpoch&&!count)notice(root,failed===items.length?'검사할 데이터를 받지 못했습니다. 새로고침해 주세요.':'검사한 종목 중 삼각수렴이 없습니다.');
+ }catch(e){if(token===triangleEpoch)status.textContent='검색 실패 · '+e.message}
+}
+$('triMarket').onchange=()=>{
+ const coin=$('triMarket').value==='coin';
+ $('triFrame').innerHTML=coin?'<option value="1h">1시간봉</option><option value="15m">15분봉</option><option value="4h">4시간봉</option>':'<option value="D">일봉</option><option value="W">주봉</option>';
+ scanTriangles();
+};
+$('triFrame').onchange=scanTriangles;
+$('triRun').onclick=()=>{HongData.clear();scanTriangles()};
